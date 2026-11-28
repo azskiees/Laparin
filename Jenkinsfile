@@ -89,8 +89,10 @@ pipeline {
             if (isUnix()) {
               sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
             } else {
-              // powershell aman untuk password yang mengandung karakter khusus (&, ^, %, ...)
-              powershell '$env:DH_PASS | docker login -u $env:DH_USER --password-stdin; exit $LASTEXITCODE'
+              // Jangan pakai pipe di PowerShell 5: ia menambahkan CRLF ke password sehingga
+              // Docker Hub membalas "incorrect username or password". Kirim sebagai argumen;
+              // PowerShell tetap aman untuk karakter khusus (&, ^, %, ...).
+              powershell 'docker login -u $env:DH_USER -p $env:DH_PASS; exit $LASTEXITCODE'
             }
             cmd "docker push ${v('IMAGE')}:${v('IMAGE_TAG')}"
             cmd "docker push ${v('IMAGE')}:latest"
