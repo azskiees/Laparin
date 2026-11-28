@@ -1,9 +1,33 @@
+// Jenkinsfile Laparin (K04)
+// Bisa jalan di Jenkins Linux / Jenkins dalam container (pakai `sh`)
+// maupun Jenkins yang dipasang langsung di Windows + Docker Desktop (pakai `bat`/`powershell`).
+
+// Jalankan satu perintah: `sh` di Linux/Mac, `bat` di Windows.
+def cmd(String command) {
+  if (isUnix()) {
+    sh command
+  } else {
+    bat "@${command}"
+  }
+}
+
+// Sama seperti cmd(), tetapi mengembalikan exit code (tidak menggagalkan build).
+def runStatus(String command) {
+  return isUnix() ? sh(script: command, returnStatus: true)
+                  : bat(script: "@${command}", returnStatus: true)
+}
+
+// Referensi variabel environment sesuai shell: $NAMA (sh) atau %NAMA% (bat).
+def v(String name) {
+  return isUnix() ? "\$${name}" : "%${name}%"
+}
+
 pipeline {
   agent any
 
   options {
     skipDefaultCheckout(true)      // checkout dilakukan sekali di stage 'Checkout'
-    disableConcurrentBuilds()      // cegah dua deploy bentrok di host yang sama
+    disableConcurrentBuilds()      // cegah dua deploy bentrok di mesin yang sama
     timeout(time: 30, unit: 'MINUTES')
   }
 
@@ -21,9 +45,6 @@ pipeline {
     APP_PORT   = "${(params.TARGET ?: 'staging') == 'production' ? '8000' : '8001'}"
     PROJECT    = "laparin-${params.TARGET ?: 'staging'}"
     ENV_CRED   = "laparin-env-${params.TARGET ?: 'staging'}"   // Secret file di Jenkins Credentials
-    // Smoke test mencoba host-host ini berurutan: 'localhost' (Jenkins terpasang langsung
-    // di mesin) lalu 'host.docker.internal' (Jenkins berjalan di dalam container).
-    SMOKE_HOSTS = 'localhost host.docker.internal'
   }
 
   stages {
@@ -32,33 +53,41 @@ pipeline {
     }
 
     stage('Cek Tools') {
-      // Gagal cepat dengan pesan jelas kalau agent Jenkins belum punya docker / compose / curl
+      // Gagal cepat dengan pesan jelas kalau Jenkins belum bisa memakai docker / compose / curl
       steps {
-        sh '''
-          docker version
-          docker compose version
-          curl --version | head -1
-        '''
+        script {
+          echo "Agent: ${isUnix() ? 'Linux/Mac (sh)' : 'Windows (bat)'} | target: ${env.DEPLOY_ENV} | port: ${env.APP_PORT}"
+          cmd 'docker version'
+          cmd 'docker compose version'
+          cmd 'curl --version'
+        }
       }
     }
 
     stage('Test') {
-      steps { sh 'docker build --target test -t "$IMAGE:test" .' }
+      steps { script { cmd "docker build --target test -t ${v('IMAGE')}:test ." } }
     }
 
     stage('Build Image') {
-      steps { sh 'docker build --target runtime -t "$IMAGE:$IMAGE_TAG" -t "$IMAGE:latest" .' }
+      steps {
+        script { cmd "docker build --target runtime -t ${v('IMAGE')}:${v('IMAGE_TAG')} -t ${v('IMAGE')}:latest ." }
+      }
     }
 
     stage('Push Image') {
       steps {
         withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                          usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
-          sh '''
-            echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
-            docker push "$IMAGE:$IMAGE_TAG"
-            docker push "$IMAGE:latest"
-          '''
+          script {
+            if (isUnix()) {
+              sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
+            } else {
+              // powershell aman untuk password yang mengandung karakter khusus (&, ^, %, ...)
+              powershell '$env:DH_PASS | docker login -u $env:DH_USER --password-stdin; exit $LASTEXITCODE'
+            }
+            cmd "docker push ${v('IMAGE')}:${v('IMAGE_TAG')}"
+            cmd "docker push ${v('IMAGE')}:latest"
+          }
         }
       }
     }
@@ -66,41 +95,46 @@ pipeline {
     stage('Deploy') {
       steps {
         withCredentials([file(credentialsId: env.ENV_CRED, variable: 'ENVFILE')]) {
-          // IMAGE, IMAGE_TAG dan APP_PORT sudah di-export oleh blok environment,
-          // dan variabel shell mengalahkan nilai di --env-file, jadi image & port
-          // yang dipakai compose selalu sesuai build ini.
-          sh '''
-            docker compose -p "$PROJECT" --env-file "$ENVFILE" pull app
-            docker compose -p "$PROJECT" --env-file "$ENVFILE" up -d db
-            docker compose -p "$PROJECT" --env-file "$ENVFILE" run --rm app node src/migrate.js
-            docker compose -p "$PROJECT" --env-file "$ENVFILE" run --rm app node src/seed.js
-            docker compose -p "$PROJECT" --env-file "$ENVFILE" up -d --remove-orphans
-            docker compose -p "$PROJECT" --env-file "$ENVFILE" ps
-          '''
+          script {
+            // IMAGE, IMAGE_TAG dan APP_PORT dari blok environment mengalahkan nilai
+            // di --env-file, jadi image & port yang dipakai compose sesuai build ini.
+            def dc = "docker compose -p ${v('PROJECT')} --env-file \"${v('ENVFILE')}\""
+            cmd "${dc} pull app"
+            cmd "${dc} up -d db"
+            cmd "${dc} run --rm app node src/migrate.js"
+            cmd "${dc} run --rm app node src/seed.js"
+            cmd "${dc} up -d --remove-orphans"
+            cmd "${dc} ps"
+          }
         }
       }
     }
 
     stage('Smoke Test') {
       steps {
-        sh '''
-          for i in $(seq 1 20); do
-            for H in $SMOKE_HOSTS; do
-              CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://$H:$APP_PORT/health" || true)
-              echo "percobaan $i: http://$H:$APP_PORT/health -> HTTP $CODE"
-              if [ "$CODE" = "200" ]; then exit 0; fi
-            done
-            sleep 5
-          done
-          echo "Smoke test gagal: /health tidak 200"
-          exit 1
-        '''
+        script {
+          // 'localhost'            -> Jenkins terpasang langsung di mesin (Windows/Linux)
+          // 'host.docker.internal' -> Jenkins berjalan di dalam container
+          def hosts = ['localhost', 'host.docker.internal']
+          def nullOut = isUnix() ? '/dev/null' : 'NUL'
+          def ok = false
+          for (int i = 1; i <= 20 && !ok; i++) {
+            for (int h = 0; h < hosts.size() && !ok; h++) {
+              def url = "http://${hosts[h]}:${env.APP_PORT}/health"
+              echo "percobaan ${i}: ${url}"
+              ok = (runStatus("curl -fsS -o ${nullOut} ${url}") == 0)
+            }
+            if (!ok) { sleep(time: 5, unit: 'SECONDS') }
+          }
+          if (!ok) { error('Smoke test gagal: /health tidak membalas 200') }
+          echo 'Smoke test OK: /health membalas 200'
+        }
       }
     }
   }
 
   post {
-    always  { sh 'docker logout || true' }
+    always  { script { runStatus('docker logout') } }
     success { echo "Pipeline SUKSES: Laparin (${env.DEPLOY_ENV}) ter-deploy dengan tag ${env.BUILD_NUMBER}" }
     failure { echo "Pipeline GAGAL: cek stage yang merah (target: ${env.DEPLOY_ENV})" }
   }
