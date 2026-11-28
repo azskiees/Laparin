@@ -21,13 +21,25 @@ pipeline {
     APP_PORT   = "${(params.TARGET ?: 'staging') == 'production' ? '8000' : '8001'}"
     PROJECT    = "laparin-${params.TARGET ?: 'staging'}"
     ENV_CRED   = "laparin-env-${params.TARGET ?: 'staging'}"   // Secret file di Jenkins Credentials
-    // Jika Jenkins berjalan di dalam container, ganti dengan 'host.docker.internal'
-    SMOKE_HOST = 'localhost'
+    // Smoke test mencoba host-host ini berurutan: 'localhost' (Jenkins terpasang langsung
+    // di mesin) lalu 'host.docker.internal' (Jenkins berjalan di dalam container).
+    SMOKE_HOSTS = 'localhost host.docker.internal'
   }
 
   stages {
     stage('Checkout') {
       steps { checkout scm }
+    }
+
+    stage('Cek Tools') {
+      // Gagal cepat dengan pesan jelas kalau agent Jenkins belum punya docker / compose / curl
+      steps {
+        sh '''
+          docker version
+          docker compose version
+          curl --version | head -1
+        '''
+      }
     }
 
     stage('Test') {
@@ -73,9 +85,11 @@ pipeline {
       steps {
         sh '''
           for i in $(seq 1 20); do
-            CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://$SMOKE_HOST:$APP_PORT/health" || true)
-            echo "percobaan $i: HTTP $CODE"
-            if [ "$CODE" = "200" ]; then exit 0; fi
+            for H in $SMOKE_HOSTS; do
+              CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://$H:$APP_PORT/health" || true)
+              echo "percobaan $i: http://$H:$APP_PORT/health -> HTTP $CODE"
+              if [ "$CODE" = "200" ]; then exit 0; fi
+            done
             sleep 5
           done
           echo "Smoke test gagal: /health tidak 200"
