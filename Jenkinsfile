@@ -1,8 +1,3 @@
-// Jenkinsfile Laparin (K04)
-// Bisa jalan di Jenkins Linux / Jenkins dalam container (pakai `sh`)
-// maupun Jenkins yang dipasang langsung di Windows + Docker Desktop (pakai `bat`/`powershell`).
-
-// Jalankan satu perintah: `sh` di Linux/Mac, `bat` di Windows.
 def cmd(String command) {
   if (isUnix()) {
     sh command
@@ -11,13 +6,11 @@ def cmd(String command) {
   }
 }
 
-// Sama seperti cmd(), tetapi mengembalikan exit code (tidak menggagalkan build).
 def runStatus(String command) {
   return isUnix() ? sh(script: command, returnStatus: true)
                   : bat(script: "@${command}", returnStatus: true)
 }
 
-// Referensi variabel environment sesuai shell: $NAMA (sh) atau %NAMA% (bat).
 def v(String name) {
   return isUnix() ? "\$${name}" : "%${name}%"
 }
@@ -26,27 +19,22 @@ pipeline {
   agent any
 
   options {
-    skipDefaultCheckout(true)      // checkout dilakukan sekali di stage 'Checkout'
-    disableConcurrentBuilds()      // cegah dua deploy bentrok di mesin yang sama
+    skipDefaultCheckout(true)
+    disableConcurrentBuilds()
     timeout(time: 30, unit: 'MINUTES')
   }
 
-  // Tantangan K04: pipeline berparameter staging / production
   parameters {
     choice(name: 'TARGET', choices: ['staging', 'production'], description: 'Lingkungan tujuan deploy')
   }
 
   environment {
-    // params.TARGET bernilai null pada build pertama (parameter belum terdaftar),
-    // jadi beri default 'staging' agar PROJECT tidak menjadi "laparin-null".
     DEPLOY_ENV = "${params.TARGET ?: 'staging'}"
-    // Harus <username Docker Hub di credential 'dockerhub-credentials'>/laparin,
-    // kalau tidak, push ditolak: "push access denied ... insufficient_scope".
     IMAGE      = 'wahyuda11/laparin'
     IMAGE_TAG  = "${env.BUILD_NUMBER}"
     APP_PORT   = "${(params.TARGET ?: 'staging') == 'production' ? '8000' : '8001'}"
     PROJECT    = "laparin-${params.TARGET ?: 'staging'}"
-    ENV_CRED   = "laparin-env-${params.TARGET ?: 'staging'}"   // Secret file di Jenkins Credentials
+    ENV_CRED   = "laparin-env-${params.TARGET ?: 'staging'}"
   }
 
   stages {
@@ -55,7 +43,6 @@ pipeline {
     }
 
     stage('Cek Tools') {
-      // Gagal cepat dengan pesan jelas kalau Jenkins belum bisa memakai docker / compose / curl
       steps {
         script {
           echo "Agent: ${isUnix() ? 'Linux/Mac (sh)' : 'Windows (bat)'} | target: ${env.DEPLOY_ENV} | port: ${env.APP_PORT}"
@@ -81,7 +68,6 @@ pipeline {
         withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                          usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
           script {
-            // Cek dulu: namespace image harus sama dengan akun yang login ke Docker Hub
             if (!env.IMAGE.startsWith("${env.DH_USER}/")) {
               error("IMAGE '${env.IMAGE}' bukan milik akun Docker Hub di credential 'dockerhub-credentials'. " +
                     "Ubah IMAGE di Jenkinsfile menjadi '<username-dockerhub>/laparin'.")
@@ -89,9 +75,6 @@ pipeline {
             if (isUnix()) {
               sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
             } else {
-              // Jangan pakai pipe di PowerShell 5: ia menambahkan CRLF ke password sehingga
-              // Docker Hub membalas "incorrect username or password". Kirim sebagai argumen;
-              // PowerShell tetap aman untuk karakter khusus (&, ^, %, ...).
               powershell 'docker login -u $env:DH_USER -p $env:DH_PASS; exit $LASTEXITCODE'
             }
             cmd "docker push ${v('IMAGE')}:${v('IMAGE_TAG')}"
@@ -105,8 +88,6 @@ pipeline {
       steps {
         withCredentials([file(credentialsId: env.ENV_CRED, variable: 'ENVFILE')]) {
           script {
-            // IMAGE, IMAGE_TAG dan APP_PORT dari blok environment mengalahkan nilai
-            // di --env-file, jadi image & port yang dipakai compose sesuai build ini.
             def dc = "docker compose -p ${v('PROJECT')} --env-file \"${v('ENVFILE')}\""
             cmd "${dc} pull app"
             cmd "${dc} up -d db"
@@ -122,8 +103,6 @@ pipeline {
     stage('Smoke Test') {
       steps {
         script {
-          // 'localhost'            -> Jenkins terpasang langsung di mesin (Windows/Linux)
-          // 'host.docker.internal' -> Jenkins berjalan di dalam container
           def hosts = ['localhost', 'host.docker.internal']
           def nullOut = isUnix() ? '/dev/null' : 'NUL'
           def ok = false
