@@ -40,7 +40,9 @@ pipeline {
     // params.TARGET bernilai null pada build pertama (parameter belum terdaftar),
     // jadi beri default 'staging' agar PROJECT tidak menjadi "laparin-null".
     DEPLOY_ENV = "${params.TARGET ?: 'staging'}"
-    IMAGE      = 'wahyuda11/laparin'
+    // Harus <username Docker Hub di credential 'dockerhub-credentials'>/laparin,
+    // kalau tidak, push ditolak: "push access denied ... insufficient_scope".
+    IMAGE      = 'azskiees/laparin'
     IMAGE_TAG  = "${env.BUILD_NUMBER}"
     APP_PORT   = "${(params.TARGET ?: 'staging') == 'production' ? '8000' : '8001'}"
     PROJECT    = "laparin-${params.TARGET ?: 'staging'}"
@@ -79,6 +81,11 @@ pipeline {
         withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                          usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
           script {
+            // Cek dulu: namespace image harus sama dengan akun yang login ke Docker Hub
+            if (!env.IMAGE.startsWith("${env.DH_USER}/")) {
+              error("IMAGE '${env.IMAGE}' bukan milik akun Docker Hub di credential 'dockerhub-credentials'. " +
+                    "Ubah IMAGE di Jenkinsfile menjadi '<username-dockerhub>/laparin'.")
+            }
             if (isUnix()) {
               sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
             } else {
