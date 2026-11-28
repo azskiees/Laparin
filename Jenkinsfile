@@ -42,7 +42,7 @@ pipeline {
     DEPLOY_ENV = "${params.TARGET ?: 'staging'}"
     // Harus <username Docker Hub di credential 'dockerhub-credentials'>/laparin,
     // kalau tidak, push ditolak: "push access denied ... insufficient_scope".
-    IMAGE      = 'azskiees/laparin'
+    IMAGE      = 'wahyuda11/laparin'
     IMAGE_TAG  = "${env.BUILD_NUMBER}"
     APP_PORT   = "${(params.TARGET ?: 'staging') == 'production' ? '8000' : '8001'}"
     PROJECT    = "laparin-${params.TARGET ?: 'staging'}"
