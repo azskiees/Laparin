@@ -7,7 +7,7 @@ pipeline {
   }
 
   environment {
-    IMAGE      = 'GANTI_USER_DOCKERHUB/laparin'      // <-- ganti
+    IMAGE      = 'wahyuda11/laparin'
     TAG        = "${env.BUILD_NUMBER}"
     APP_PORT   = "${params.TARGET == 'production' ? '8000' : '8001'}"
     PROJECT    = "laparin-${params.TARGET}"
