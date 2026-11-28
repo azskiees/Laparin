@@ -7,4 +7,4 @@ Dockerfile
 compose.yaml
 Jenkinsfile
 README.md
-npm-debug.log*
+npm-debug.log*jenkins
