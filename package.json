@@ -9,9 +9,13 @@
     "migrate": "node src/migrate.js",
     "seed": "node src/seed.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
+    "@azure/storage-blob": "^12.34.0",
     "express": "^4.19.2",
+    "multer": "^2.5.0",
     "mysql2": "^3.11.0"
   }
 }
