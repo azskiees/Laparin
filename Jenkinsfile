@@ -42,17 +42,28 @@ pipeline {
       steps { checkout scm }
     }
 
-    stage('Build') {
+    stage('Cek Tools') {
       steps {
         script {
           echo "Agent: ${isUnix() ? 'Linux/Mac (sh)' : 'Windows (bat)'} | target: ${env.DEPLOY_ENV} | port: ${env.APP_PORT}"
-          cmd "docker build --target test -t ${v('IMAGE')}:test ."
-          cmd "docker build --target runtime -t ${v('IMAGE')}:${v('IMAGE_TAG')} -t ${v('IMAGE')}:latest ."
+          cmd 'docker version'
+          cmd 'docker compose version'
+          cmd 'curl --version'
         }
       }
     }
 
-    stage('Push') {
+    stage('Test') {
+      steps { script { cmd "docker build --target test -t ${v('IMAGE')}:test ." } }
+    }
+
+    stage('Build Image') {
+      steps {
+        script { cmd "docker build --target runtime -t ${v('IMAGE')}:${v('IMAGE_TAG')} -t ${v('IMAGE')}:latest ." }
+      }
+    }
+
+    stage('Push Image') {
       steps {
         withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                          usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
