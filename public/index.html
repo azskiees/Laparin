@@ -54,6 +54,14 @@
     #toast.ok { background: var(--ok); } #toast.err { background: var(--bad); }
     ul.items { margin: 6px 0 0; padding-left: 18px; font-size: .88rem; }
     .hidden { display: none; }
+    .menu-img { width: calc(100% + 28px); margin: -14px -14px 10px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 10px 10px 0 0; display: block; background: var(--line); }
+    .menu-img.empty { display: grid; place-items: center; color: var(--muted); font-size: .85rem; }
+    .admin-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+    .admin-row img, .admin-row .thumb { width: 96px; height: 72px; object-fit: cover; border-radius: 8px; background: var(--line); display: grid; place-items: center; color: var(--muted); font-size: .75rem; }
+    .admin-row a { color: var(--info); font-size: .78rem; word-break: break-all; }
+    .form-grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    @media (max-width: 640px) { .form-grid, .admin-row { grid-template-columns: 1fr; } }
+    input[type=number] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: .95rem; }
   </style>
 </head>
 <body>
@@ -65,6 +73,7 @@
   <nav>
     <button id="tab-shop" class="active">Pesan Makanan</button>
     <button id="tab-orders">Kelola Pesanan</button>
+    <button id="tab-menus">Kelola Menu</button>
   </nav>
 
   <main>
@@ -101,6 +110,34 @@
         <button id="btn-refresh" class="ghost">Muat ulang</button>
       </div>
       <div id="orders"></div>
+    </section>
+
+    <!-- ===== Halaman kelola menu (tenant mengunggah foto menu ke Azure Blob) ===== -->
+    <section id="view-menus" class="hidden">
+      <div class="toolbar">
+        <div>
+          <label for="menu-tenant">Tenant</label>
+          <select id="menu-tenant"></select>
+        </div>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <h2 style="margin-top:0;font-size:1.05rem">Tambah menu</h2>
+        <form id="form-menu">
+          <div class="form-grid">
+            <div><label for="nm-name">Nama menu</label><input id="nm-name" type="text" maxlength="100" required></div>
+            <div><label for="nm-price">Harga (Rp)</label><input id="nm-price" type="number" min="0" step="1" required></div>
+            <div><label for="nm-stock">Stok harian</label><input id="nm-stock" type="number" min="0" step="1" value="10" required></div>
+          </div>
+          <label for="nm-image">Foto menu (JPG/PNG/WebP, maks 2 MB, opsional)</label>
+          <input id="nm-image" type="file" accept="image/jpeg,image/png,image/webp" style="margin-bottom:10px">
+          <div><button class="primary" type="submit">Simpan menu</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <h2 style="margin-top:0;font-size:1.05rem">Foto menu</h2>
+        <p class="muted" style="margin-top:0">Foto disimpan di Azure Blob Storage (container menu-images) dan ditampilkan lewat URL Blob.</p>
+        <div id="admin-menus"></div>
+      </div>
     </section>
   </main>
 
@@ -198,6 +235,9 @@
         const inCart = cart.get(m.id) ? cart.get(m.id).qty : 0;
         const habis = m.daily_stock <= 0;
         return h('div', { class: 'card menu' },
+          m.image_url
+            ? h('img', { class: 'menu-img', src: m.image_url, alt: m.name, loading: 'lazy' })
+            : h('div', { class: 'menu-img empty' }, 'Belum ada foto'),
           h('h3', {}, m.name),
           h('div', { class: 'price' }, rupiah(m.price)),
           h('div', { class: 'muted', style: 'margin:4px 0 10px' }, habis ? 'Stok habis' : 'Stok: ' + m.daily_stock),
@@ -333,13 +373,98 @@
       loadOrders();
     }
 
+    // ---------- Halaman kelola menu + upload foto ke Azure Blob ----------
+    const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+    async function uploadMenuImage(menuId, file) {
+      if (file.size > MAX_IMAGE_BYTES) throw new Error('Ukuran foto maksimal 2 MB');
+      const fd = new FormData();
+      fd.append('image', file);
+      // Tanpa header Content-Type: browser mengisi multipart boundary sendiri
+      const res = await fetch('/menus/' + menuId + '/image', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Upload foto gagal');
+      return data;
+    }
+
+    async function loadAdminMenus() {
+      const id = $('#menu-tenant').value;
+      const box = $('#admin-menus');
+      if (!id) { box.replaceChildren(); return; }
+      try {
+        const list = await api('/tenants/' + id + '/menus');
+        if (list.length === 0) {
+          box.replaceChildren(h('p', { class: 'muted' }, 'Belum ada menu untuk tenant ini.'));
+          return;
+        }
+        box.replaceChildren(...list.map(renderAdminMenu));
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    }
+
+    function renderAdminMenu(m) {
+      const input = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp' });
+      const btn = h('button', { class: 'primary' }, m.image_url ? 'Ganti foto' : 'Unggah foto');
+      btn.addEventListener('click', async () => {
+        const file = input.files[0];
+        if (!file) return toast('Pilih file foto dulu', 'err');
+        btn.disabled = true;
+        btn.textContent = 'Mengunggah...';
+        try {
+          await uploadMenuImage(m.id, file);
+          toast('Foto ' + m.name + ' tersimpan di Azure Blob');
+          await loadAdminMenus();
+        } catch (e) {
+          toast(e.message, 'err');
+          btn.disabled = false;
+          btn.textContent = m.image_url ? 'Ganti foto' : 'Unggah foto';
+        }
+      });
+      return h('div', { class: 'admin-row' },
+        m.image_url ? h('img', { src: m.image_url, alt: m.name }) : h('div', { class: 'thumb' }, 'Tanpa foto'),
+        h('div', {},
+          h('strong', {}, m.name),
+          h('div', { class: 'muted' }, rupiah(m.price) + ' | stok ' + m.daily_stock),
+          m.image_url ? h('a', { href: m.image_url, target: '_blank', rel: 'noopener' }, m.image_url) : null,
+          h('div', { style: 'margin-top:6px' }, input)),
+        btn);
+    }
+
+    async function createMenu(ev) {
+      ev.preventDefault();
+      const tenantId = $('#menu-tenant').value;
+      const file = $('#nm-image').files[0];
+      const body = {
+        name: $('#nm-name').value.trim(),
+        price: Number($('#nm-price').value),
+        daily_stock: Number($('#nm-stock').value),
+      };
+      if (file && file.size > MAX_IMAGE_BYTES) return toast('Ukuran foto maksimal 2 MB', 'err');
+      try {
+        const menu = await api('/tenants/' + tenantId + '/menus', 'POST', body);
+        if (file) {
+          try { await uploadMenuImage(menu.id, file); }
+          catch (e) { toast('Menu tersimpan, tetapi foto gagal: ' + e.message, 'err'); }
+        }
+        if (!file) toast('Menu ' + menu.name + ' tersimpan');
+        else toast('Menu ' + menu.name + ' dan fotonya tersimpan');
+        $('#form-menu').reset();
+        $('#nm-stock').value = 10;
+        await loadAdminMenus();
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    }
+
     // ---------- Tab ----------
     function showTab(which) {
-      $('#view-shop').classList.toggle('hidden', which !== 'shop');
-      $('#view-orders').classList.toggle('hidden', which !== 'orders');
-      $('#tab-shop').classList.toggle('active', which === 'shop');
-      $('#tab-orders').classList.toggle('active', which === 'orders');
+      for (const t of ['shop', 'orders', 'menus']) {
+        $('#view-' + t).classList.toggle('hidden', which !== t);
+        $('#tab-' + t).classList.toggle('active', which === t);
+      }
       if (which === 'orders') loadOrders();
+      else if (which === 'menus') loadAdminMenus();
       else if (shopTenantId) loadMenus();
     }
 
@@ -350,10 +475,14 @@
       $('#btn-checkout').addEventListener('click', checkout);
       $('#btn-refresh').addEventListener('click', loadOrders);
       $('#order-tenant').addEventListener('change', loadOrders);
+      $('#tab-menus').addEventListener('click', () => showTab('menus'));
+      $('#menu-tenant').addEventListener('change', loadAdminMenus);
+      $('#form-menu').addEventListener('submit', createMenu);
       loadHealth();
       try {
         tenants = await api('/tenants');
         $('#order-tenant').replaceChildren(...tenants.map((t) => h('option', { value: t.id }, t.name)));
+        $('#menu-tenant').replaceChildren(...tenants.map((t) => h('option', { value: t.id }, t.name)));
         renderCart();
         if (tenants.length) await selectShopTenant(tenants[0].id);
         else $('#menus').replaceChildren(h('p', { class: 'muted' }, 'Belum ada tenant.'));
