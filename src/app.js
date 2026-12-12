@@ -1,8 +1,11 @@
 const express = require('express');
 const path = require('path');
+const crypto = require('crypto');
+const multer = require('multer');
 const { STATUSES, canTransition } = require('./domain/orderStatus');
 const { calculateTotal } = require('./domain/pricing');
 const { decreaseStock, StockError } = require('./domain/stock');
+const { detectImageType } = require('./domain/image');
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -10,7 +13,14 @@ class HttpError extends Error {
 
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
 
-function createApp({ db }) {
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB per foto menu
+const imageUpload = multer({
+  storage: multer.memoryStorage(), // file tidak ditulis ke disk server, langsung ke Blob
+  limits: { fileSize: MAX_IMAGE_BYTES, files: 1 },
+}).single('image');
+
+// storage: objek dari src/storage.js (Azure Blob) atau null bila belum dikonfigurasi
+function createApp({ db, storage = null }) {
   const app = express();
   app.use(express.json());
   app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -86,6 +96,37 @@ function createApp({ db }) {
       [name, price, daily_stock, req.params.id]);
     if (!r.affectedRows) throw new HttpError(404, 'Menu tidak ditemukan');
     res.json({ id: Number(req.params.id), name, price, daily_stock });
+  }));
+
+  // ---------- Foto menu (Azure Blob Storage) ----------
+  // multipart/form-data, field "image": JPG/PNG/WebP, maks 2 MB.
+  // Foto disimpan di container menu-images; database hanya menyimpan URL blob.
+  app.post('/menus/:id/image', (req, res, next) => {
+    imageUpload(req, res, (err) => {
+      if (!err) return next();
+      if (err.code === 'LIMIT_FILE_SIZE') return next(new HttpError(413, 'Ukuran foto maksimal 2 MB'));
+      return next(new HttpError(422, 'Upload foto tidak valid (gunakan field "image")'));
+    });
+  }, wrap(async (req, res) => {
+    if (!storage) throw new HttpError(503, 'Penyimpanan foto (Azure Blob) belum dikonfigurasi');
+    if (!req.file) throw new HttpError(422, 'File foto (field "image") wajib diisi');
+    const type = detectImageType(req.file.buffer);
+    if (!type) throw new HttpError(415, 'Format foto harus JPG, PNG, atau WebP');
+
+    const [rows] = await db.query('SELECT id, tenant_id, image_url FROM menus WHERE id = ?', [req.params.id]);
+    if (!rows.length) throw new HttpError(404, 'Menu tidak ditemukan');
+    const menu = rows[0];
+
+    // Nama unik per upload agar cache browser/CDN tidak menampilkan foto lama
+    const blobName = `tenant-${menu.tenant_id}/menu-${menu.id}-${crypto.randomUUID()}.${type.ext}`;
+    const imageUrl = await storage.upload(blobName, req.file.buffer, type.mime);
+    await db.query('UPDATE menus SET image_url = ? WHERE id = ?', [imageUrl, menu.id]);
+
+    if (menu.image_url && menu.image_url !== imageUrl) {
+      // foto lama tidak dipakai lagi; kegagalan hapus tidak menggagalkan upload
+      storage.removeByUrl(menu.image_url).catch((e) => console.error('Gagal menghapus foto lama:', e.message));
+    }
+    res.status(201).json({ id: menu.id, image_url: imageUrl });
   }));
 
   app.delete('/menus/:id', wrap(async (req, res) => {
