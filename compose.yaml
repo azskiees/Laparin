@@ -12,6 +12,9 @@ services:
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
       PORT: 3000
+      # Tantangan Azure K04: foto menu di Azure Blob Storage (kosong = upload foto nonaktif)
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
+      AZURE_STORAGE_CONTAINER: ${AZURE_STORAGE_CONTAINER:-menu-images}
     ports:
       - "${APP_PORT:-8000}:3000"
     depends_on:
